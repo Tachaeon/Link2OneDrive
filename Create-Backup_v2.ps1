@@ -3,101 +3,104 @@
     Backs up user application data to OneDrive for Business.
 
 .DESCRIPTION
-    Copies Outlook Signatures, Sticky Notes, Chrome bookmarks, Firefox bookmarks,
-    Firefox Store (MSIX) bookmarks, and Edge bookmarks to the .DONOTDELETE folder
-    inside $env:OneDriveCommercial.
+    Copies the following to the hidden .DONOTDELETE folder inside OneDrive for Business:
 
-    Runs automatically at user logon via Windows Task Scheduler (registered by
-    Create-ScheduleTask_v2.ps1). Only executes if the .pc identity file in
-    C:\ProgramData\Scripts matches the current computer name, preventing this
-    machine from overwriting a backup while it is being restored on a new machine.
+      Signatures    Outlook signatures (including per-signature image folders)
+      StickyNotes   Sticky Notes database (+ SQLite -wal/-shm sidecars)
+      Chrome        Bookmarks, Default + every "Profile N"
+      Edge          Bookmarks, Default + every "Profile N"
+      Firefox       places.sqlite / favicons.sqlite (+ -wal) of the *.default-release profile
+      FirefoxStore  same, for the Microsoft Store (MSIX) Firefox
+      QuickAccess   Explorer Quick Access pins
+      MappedDrives  Persistent mapped network drives (letter + UNC path, no passwords)
+      Printers      Connected network printers (UNC names)
 
-    Skips any application whose source path does not exist (e.g. Firefox not installed).
+    Runs automatically at user logon via the scheduled task registered by
+    Install-Link2OneDrive.ps1 (1 minute after logon). Applications that are not
+    installed are skipped silently.
+
+    Identity guard (.pc file):
+      * This computer already has an identity file  -> back up.
+      * No identity file AND no backup exists in OneDrive yet (first machine ever) ->
+        create the identity file, then back up.
+      * No identity file AND a backup already exists (a new/replacement PC) -> do NOT
+        back up, so the existing backup is not overwritten. Run Restore-Backup_v2.ps1.
+
+    Logs to %LOCALAPPDATA%\Link2OneDrive\link2onedrive.log and writes a manifest.json
+    into the backup folder. Exit codes: 0 ok / restore pending, 1 some items failed,
+    2 OneDrive for Business not available.
+
+.PARAMETER Skip
+    Item names to leave out (see list above). Example: -Skip Printers,MappedDrives
+
+.PARAMETER OneDriveWaitSeconds
+    How long to wait for OneDrive for Business to appear (default 300; at logon OneDrive
+    can start after the task does). Use 0 for an immediate check.
+
+.PARAMETER WhatIf
+    Dry run - logs what WOULD be copied and changes nothing.
 
 .EXAMPLE
     .\Create-Backup_v2.ps1
-    Backs up all supported application data. Safe to run manually at any time.
+    Backs up everything. Safe to run manually at any time.
+
+.EXAMPLE
+    .\Create-Backup_v2.ps1 -WhatIf -OneDriveWaitSeconds 0
+    Shows what would be backed up without touching OneDrive.
+
+.EXAMPLE
+    .\Create-Backup_v2.ps1 -Skip Printers,MappedDrives
 
 .NOTES
-    Requires OneDrive for Business to be signed in ($env:OneDriveCommercial must resolve).
-    Run Create-ScheduleTask_v2.ps1 once per machine before first use.
+    Requires OneDrive for Business signed in. Run Install-Link2OneDrive.ps1 once per
+    machine (elevated) first. Must sit next to Link2OneDrive.Common.ps1.
 #>
+[CmdletBinding(SupportsShouldProcess)]
+param(
+    [ValidateSet('Signatures', 'StickyNotes', 'Chrome', 'Firefox', 'FirefoxStore', 'Edge', 'QuickAccess', 'MappedDrives', 'Printers')]
+    [string[]]$Skip = @(),
+    [int]$OneDriveWaitSeconds = 300
+)
 
-$ScriptDir     = 'C:\ProgramData\Scripts'
-$BaseDirectory = "$env:OneDriveCommercial\.DONOTDELETE"
+. (Join-Path $PSScriptRoot 'Link2OneDrive.Common.ps1')
+Reset-L2OCounters
+Write-L2OLog "Backup starting (Link2OneDrive $script:L2OVersion) on $env:COMPUTERNAME"
 
-# Create backup subdirectories
-foreach ($DirectoryName in @('Chrome Favorites', 'Signatures', 'Sticky Notes', 'Firefox Favorites', 'Edge Favorites', 'Firefox Store Favorites')) {
-    $Directory = Join-Path $BaseDirectory $DirectoryName
-    if (-not (Test-Path $Directory)) {
-        New-Item -Path $Directory -ItemType Directory | Out-Null
+$OneDrive = Get-L2OOneDriveRoot -WaitSeconds $OneDriveWaitSeconds
+if (-not $OneDrive) {
+    Write-L2OLog 'OneDrive for Business is not available - nothing backed up.' 'ERROR'
+    exit 2
+}
+$BaseDirectory = Join-Path $OneDrive '.DONOTDELETE'
+
+if (-not (Test-L2OIdentity)) {
+    if (Test-L2OBackupExists $BaseDirectory) {
+        Write-L2OLog 'A backup from another computer exists and this PC has no identity: restore pending. Run Restore-Backup_v2.ps1; no backup made.' 'WARN'
+        exit 0
+    }
+    Write-L2OLog 'No existing backup found - this computer becomes the backup source.'
+    Set-L2OIdentity
+}
+
+Invoke-L2OBackup -Base $BaseDirectory -Skip $Skip
+
+if (-not $WhatIfPreference) {
+    $manifest = [pscustomobject]@{
+        Version      = $script:L2OVersion
+        Computer     = $env:COMPUTERNAME
+        User         = $env:USERNAME
+        TimestampUtc = (Get-Date).ToUniversalTime().ToString('o')
+        Items        = @($script:L2OItems)
+        Errors       = $script:L2OErrors
+    }
+    if (Test-Path -LiteralPath $BaseDirectory) {
+        [IO.File]::WriteAllText((Join-Path $BaseDirectory 'manifest.json'), (ConvertTo-Json -InputObject $manifest -Depth 3))
+        # Keep the backup folder hidden from users
+        $folder = Get-Item -LiteralPath $BaseDirectory -Force
+        $folder.Attributes = $folder.Attributes -bor [IO.FileAttributes]::Hidden
     }
 }
 
-# Only back up when the .pc identity file matches this computer.
-# A mismatch means this machine is mid-restore and should not overwrite the backup.
-$PCFile = (Get-Item "$ScriptDir\$env:COMPUTERNAME.pc" -ErrorAction SilentlyContinue).BaseName
-if ($PCFile -ne $env:COMPUTERNAME) { exit }
-
-# Signatures — recurse to capture per-signature image asset subfolders
-$SigSource = "$env:APPDATA\Microsoft\Signatures"
-if (Test-Path $SigSource) {
-    Copy-Item -Path "$SigSource\*" -Destination "$BaseDirectory\Signatures\" -Recurse -Force
-}
-
-# Sticky Notes
-$StickySource = "$env:LOCALAPPDATA\Packages\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe\LocalState"
-if (Test-Path $StickySource) {
-    Copy-Item -Path "$StickySource\*" -Destination "$BaseDirectory\Sticky Notes\" -Force
-}
-
-# Chrome Bookmarks
-$ChromeBookmarks = "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Bookmarks"
-if (Test-Path $ChromeBookmarks) {
-    Copy-Item -Path $ChromeBookmarks -Destination "$BaseDirectory\Chrome Favorites\Bookmarks" -Force
-}
-
-# Firefox (classic install) — discover default-release profile dynamically
-$FoxProfileRoot = "$env:APPDATA\Mozilla\Firefox\Profiles"
-$FoxProfile = Get-ChildItem "$FoxProfileRoot\*.default-release" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($FoxProfile) {
-    foreach ($FileName in @('places.sqlite', 'favicons.sqlite')) {
-        $Src = Join-Path $FoxProfile.FullName $FileName
-        if (Test-Path $Src) {
-            Copy-Item -Path $Src -Destination "$BaseDirectory\Firefox Favorites\$FileName" -Force
-        }
-    }
-}
-
-# Firefox (Microsoft Store / MSIX install)
-$FoxStoreProfileRoot = "$env:LOCALAPPDATA\Packages\Mozilla.Firefox_n80bbvh6b1yt2\LocalCache\Roaming\Mozilla\Firefox\Profiles"
-$FoxStoreProfile = Get-ChildItem "$FoxStoreProfileRoot\*.default-release" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($FoxStoreProfile) {
-    foreach ($FileName in @('places.sqlite', 'favicons.sqlite')) {
-        $Src = Join-Path $FoxStoreProfile.FullName $FileName
-        if (Test-Path $Src) {
-            Copy-Item -Path $Src -Destination "$BaseDirectory\Firefox Store Favorites\$FileName" -Force
-        }
-    }
-}
-
-# Edge — Default profile
-$DefaultEdge = "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Bookmarks"
-if (Test-Path $DefaultEdge) {
-    Copy-Item -Path $DefaultEdge -Destination "$BaseDirectory\Edge Favorites\Bookmarks" -Force
-}
-
-# Edge — additional named profiles (Profile 1, Profile 2, ...)
-$EdgeUserData = "$env:LOCALAPPDATA\Microsoft\Edge\User Data"
-foreach ($ProfileFolder in (Get-ChildItem -Path $EdgeUserData -Directory -Filter 'Profile*' -ErrorAction SilentlyContinue)) {
-    $SourceFile = Join-Path $ProfileFolder.FullName 'Bookmarks'
-    if (Test-Path $SourceFile) {
-        $DestFolder = Join-Path "$BaseDirectory\Edge Favorites" $ProfileFolder.Name
-        if (-not (Test-Path $DestFolder)) { New-Item -Path $DestFolder -ItemType Directory | Out-Null }
-        Copy-Item -Path $SourceFile -Destination (Join-Path $DestFolder 'Bookmarks') -Force
-    }
-}
-
-# Keep the backup folder hidden from users
-$Folder = Get-Item -Path $BaseDirectory -ErrorAction SilentlyContinue
-if ($Folder) { $Folder.Attributes = [System.IO.FileAttributes]::Hidden }
+Write-L2OLog "Backup finished: $($script:L2OCopied) file(s), items: $(@($script:L2OItems) -join ', '), errors: $($script:L2OErrors)"
+if ($script:L2OErrors -gt 0) { exit 1 }
+exit 0

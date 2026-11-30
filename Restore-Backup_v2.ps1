@@ -3,98 +3,96 @@
     Restores backed-up application data from OneDrive to a new or replacement computer.
 
 .DESCRIPTION
-    Copies Outlook Signatures, Sticky Notes, Chrome bookmarks, Firefox bookmarks,
-    Firefox Store (MSIX) bookmarks, and Edge bookmarks from the .DONOTDELETE backup
-    folder in OneDrive back to their original application paths.
+    Copies Outlook signatures, Sticky Notes, Chrome / Edge / Firefox bookmarks, Quick
+    Access pins, mapped drives and network printers from the .DONOTDELETE backup folder
+    in OneDrive for Business back to their application locations.
 
-    Only executes when the .pc identity file in C:\ProgramData\Scripts does NOT match
-    the current computer name, indicating this is a new or replacement machine.
-    After restoring, deletes the old .pc file and writes a new one for this computer
-    so future logons trigger backups instead of restores.
+    Run as the signed-in user (NOT elevated) after OneDrive for Business has finished
+    syncing. Only runs when this computer has no identity (.pc) file, i.e. it is not the
+    machine that has been producing the backup. Use -Force to restore anyway.
 
-    Silently skips any item whose backup or destination path does not exist.
+    Safety behaviour:
+      * A running Chrome / Edge / Firefox / Sticky Notes would overwrite restored data on
+        exit, so that item is NOT restored and the script ends with exit code 3. Close the
+        app and re-run, or pass -StopApps to have the script close it.
+      * The identity file is written ONLY when everything restored cleanly. If it were
+        written after a partial restore, the next logon backup would overwrite the good
+        OneDrive backup with this machine's incomplete data. If an item keeps failing,
+        exclude it with -Skip and re-run.
+      * Firefox: launch it once first so the *.default-release profile exists.
+      * Edge/Chrome named profiles are only restored if the browser already created them.
+      * Quick Access pins appear after Explorer restarts (sign out and back in).
+      * Mapped drives are registered and reconnect at next sign-in (you may be asked for
+        credentials - passwords are never backed up).
+
+    Exit codes: 0 done, 1 errors, 2 OneDrive/backup not found, 3 blocked by running apps.
+
+.PARAMETER Force
+    Restore even if this computer already has an identity file.
+
+.PARAMETER StopApps
+    Close Chrome / Edge / Firefox / Sticky Notes automatically if they are running.
+
+.PARAMETER Skip
+    Item names to leave out: Signatures, StickyNotes, Chrome, Firefox, FirefoxStore,
+    Edge, QuickAccess, MappedDrives, Printers.
+
+.PARAMETER WhatIf
+    Dry run - logs what WOULD be restored and changes nothing (identity file included).
 
 .EXAMPLE
-    .\Restore-Backup_v2.ps1
-    Run after OneDrive for Business has fully synced on the new machine.
+    .\Restore-Backup_v2.ps1 -WhatIf
+    Preview what would be restored on this PC.
+
+.EXAMPLE
+    .\Restore-Backup_v2.ps1 -StopApps
+    Restore everything, closing browsers if needed.
+
+.EXAMPLE
+    .\Restore-Backup_v2.ps1 -Skip Printers,FirefoxStore
 
 .NOTES
-    Firefox restores target the active *.default-release profile. Firefox must have
-    been launched at least once on the new machine before running this script so that
-    the profile directory exists.
-    Edge named profiles (Profile 1, Profile 2, etc.) are only restored if Edge has
-    already created those profile directories on the new machine.
+    Must sit next to Link2OneDrive.Common.ps1. Log: %LOCALAPPDATA%\Link2OneDrive\link2onedrive.log
 #>
+[CmdletBinding(SupportsShouldProcess)]
+param(
+    [switch]$Force,
+    [switch]$StopApps,
+    [ValidateSet('Signatures', 'StickyNotes', 'Chrome', 'Firefox', 'FirefoxStore', 'Edge', 'QuickAccess', 'MappedDrives', 'Printers')]
+    [string[]]$Skip = @()
+)
 
-$ScriptDir     = 'C:\ProgramData\Scripts'
-$BaseDirectory = "$env:OneDriveCommercial\.DONOTDELETE"
+. (Join-Path $PSScriptRoot 'Link2OneDrive.Common.ps1')
+Reset-L2OCounters
+Write-L2OLog "Restore starting (Link2OneDrive $script:L2OVersion) on $env:COMPUTERNAME"
 
-# Only restore when this machine does not match the stored identity.
-# A match means this is the original machine — no restore needed.
-$PCFile = (Get-Item "$ScriptDir\$env:COMPUTERNAME.pc" -ErrorAction SilentlyContinue).BaseName
-if ($PCFile -eq $env:COMPUTERNAME) { exit }
-
-# Signatures
-$SigDest = "$env:APPDATA\Microsoft\Signatures"
-if (Test-Path "$BaseDirectory\Signatures") {
-    if (-not (Test-Path $SigDest)) { New-Item -Path $SigDest -ItemType Directory | Out-Null }
-    Copy-Item -Path "$BaseDirectory\Signatures\*" -Destination $SigDest -Recurse -Force
+if ((Test-L2OIdentity) -and -not $Force) {
+    Write-L2OLog 'This computer already has an identity file (it is the backup source) - nothing to restore. Use -Force to override.'
+    exit 0
 }
 
-# Sticky Notes
-$StickyDest = "$env:LOCALAPPDATA\Packages\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe\LocalState"
-if ((Test-Path "$BaseDirectory\Sticky Notes") -and (Test-Path $StickyDest)) {
-    Copy-Item -Path "$BaseDirectory\Sticky Notes\*" -Destination $StickyDest -Force
+$OneDrive = Get-L2OOneDriveRoot -WaitSeconds 60
+if (-not $OneDrive) {
+    Write-L2OLog 'OneDrive for Business is not available - sign in and let it sync, then re-run.' 'ERROR'
+    exit 2
+}
+$BaseDirectory = Join-Path $OneDrive '.DONOTDELETE'
+if (-not (Test-L2OBackupExists $BaseDirectory)) {
+    Write-L2OLog "No backup found at '$BaseDirectory' - OneDrive may still be syncing." 'ERROR'
+    exit 2
 }
 
-# Chrome Bookmarks
-$ChromeBackup = "$BaseDirectory\Chrome Favorites\Bookmarks"
-$ChromeDest   = "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Bookmarks"
-if ((Test-Path $ChromeBackup) -and (Test-Path (Split-Path $ChromeDest))) {
-    Copy-Item -Path $ChromeBackup -Destination $ChromeDest -Force
+Invoke-L2ORestore -Base $BaseDirectory -Skip $Skip -StopApps:$StopApps
+
+if ($script:L2OBlocked -gt 0) {
+    Write-L2OLog "Restore incomplete: $($script:L2OBlocked) item(s) blocked by running apps. Identity NOT updated - close the apps and re-run (or use -StopApps)." 'WARN'
+    exit 3
+}
+if ($script:L2OErrors -gt 0) {
+    Write-L2OLog "Restore finished with $($script:L2OErrors) error(s). Identity NOT updated so the existing backup stays protected. Fix the cause, or use -Skip for the failing item, and re-run." 'ERROR'
+    exit 1
 }
 
-# Firefox (classic install) — restore into active default-release profile
-$FoxProfileRoot = "$env:APPDATA\Mozilla\Firefox\Profiles"
-$FoxProfile = Get-ChildItem "$FoxProfileRoot\*.default-release" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($FoxProfile) {
-    foreach ($FileName in @('places.sqlite', 'favicons.sqlite')) {
-        $Src = "$BaseDirectory\Firefox Favorites\$FileName"
-        if (Test-Path $Src) {
-            Copy-Item -Path $Src -Destination (Join-Path $FoxProfile.FullName $FileName) -Force
-        }
-    }
-}
-
-# Firefox (Microsoft Store / MSIX install)
-$FoxStoreProfileRoot = "$env:LOCALAPPDATA\Packages\Mozilla.Firefox_n80bbvh6b1yt2\LocalCache\Roaming\Mozilla\Firefox\Profiles"
-$FoxStoreProfile = Get-ChildItem "$FoxStoreProfileRoot\*.default-release" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($FoxStoreProfile) {
-    foreach ($FileName in @('places.sqlite', 'favicons.sqlite')) {
-        $Src = "$BaseDirectory\Firefox Store Favorites\$FileName"
-        if (Test-Path $Src) {
-            Copy-Item -Path $Src -Destination (Join-Path $FoxStoreProfile.FullName $FileName) -Force
-        }
-    }
-}
-
-# Edge — Default profile
-$EdgeDefaultBackup = "$BaseDirectory\Edge Favorites\Bookmarks"
-$EdgeDefaultDest   = "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Bookmarks"
-if ((Test-Path $EdgeDefaultBackup) -and (Test-Path (Split-Path $EdgeDefaultDest))) {
-    Copy-Item -Path $EdgeDefaultBackup -Destination $EdgeDefaultDest -Force
-}
-
-# Edge — additional named profiles — only restores if Edge already created the profile folder
-$EdgeUserData = "$env:LOCALAPPDATA\Microsoft\Edge\User Data"
-foreach ($BackupProfile in (Get-ChildItem -Path "$BaseDirectory\Edge Favorites" -Directory -ErrorAction SilentlyContinue)) {
-    $BackupFile = Join-Path $BackupProfile.FullName 'Bookmarks'
-    $DestFolder = Join-Path $EdgeUserData $BackupProfile.Name
-    if ((Test-Path $BackupFile) -and (Test-Path $DestFolder)) {
-        Copy-Item -Path $BackupFile -Destination (Join-Path $DestFolder 'Bookmarks') -Force
-    }
-}
-
-# Update identity file so this machine backs up on future logons
-Remove-Item -Path "$ScriptDir\*.pc" -Force -ErrorAction SilentlyContinue
-$env:COMPUTERNAME | Out-File "$ScriptDir\$env:COMPUTERNAME.pc"
+Set-L2OIdentity
+Write-L2OLog "Restore complete: $($script:L2OCopied) file(s), items: $(@($script:L2OItems) -join ', '). This computer will back up from the next logon."
+exit 0

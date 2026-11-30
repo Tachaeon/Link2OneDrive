@@ -4,60 +4,49 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Purpose
 
-Link2OneDrive is a PowerShell-based utility that backs up user application data (Outlook Signatures, browser bookmarks, Sticky Notes) to OneDrive, and restores them when a user migrates to a new computer.
+Link2OneDrive is a PowerShell utility (5.1 **and** 7 compatible) that backs up user application data to OneDrive for Business and restores it when a user moves to a new computer. See README.md for the item list, changelog and Intune packaging.
 
-## Script Execution
+## Layout
 
-There is no build system. Scripts are run directly:
-
-Use the **v2 scripts** for all work. The originals are kept for reference only.
-
-| Script | When to run |
+| File | Role |
 |---|---|
-| `Create-ScheduleTask_v2.ps1` | Once on initial setup (requires elevation) — copies backup script to `C:\ProgramData\Scripts`, creates the `.pc` identity file, registers the Windows Scheduled Task |
-| `Create-Backup_v2.ps1` | Automatically via Task Scheduler at logon; also the script deployed to `C:\ProgramData\Scripts\` |
-| `Restore-Backup_v2.ps1` | Manually on a new/replacement computer to restore backed-up data |
-| `Force-Backup_v2.ps1` | Manually to trigger the scheduled task immediately without waiting for logon |
+| `Link2OneDrive.Common.ps1` | **All logic**: logging, OneDrive discovery, identity, safe copy, and the item engine (`Invoke-L2OBackup` / `Invoke-L2ORestore`). Holds `$script:L2OVersion`. |
+| `Create-Backup_v2.ps1` | Thin wrapper: guard → `Invoke-L2OBackup` → manifest. Deployed to `C:\ProgramData\Scripts` with Common. |
+| `Restore-Backup_v2.ps1` | Thin wrapper: guard → `Invoke-L2ORestore` → write identity only on clean success. |
+| `Install-Link2OneDrive.ps1` | Installer (idempotent, SYSTEM-safe). |
+| `Uninstall-Link2OneDrive.ps1`, `Detect-Link2OneDrive.ps1` | Intune uninstall / detection. |
+| `Force-Backup_v2.ps1` | Starts the scheduled task. |
+| `Tests\Invoke-Tests.ps1` | Sandboxed e2e tests, both engines. |
+| `archive\` | v1 scripts, reference only. |
 
-To run any script directly in PowerShell:
-```powershell
-.\Create-ScheduleTask_v2.ps1   # initial setup
-.\Force-Backup_v2.ps1          # trigger backup now
-.\Restore-Backup_v2.ps1        # restore on new machine
-```
+## Workflow
+
+* **Run the tests after any change:** `.\Tests\Invoke-Tests.ps1` (must be 0 failed on both engines). Tests use env overrides (`LINK2ONEDRIVE_PROGRAMDATA`, `LINK2ONEDRIVE_NO_PROCESS_CHECK`, fake `APPDATA`/`LOCALAPPDATA`/`OneDriveCommercial`/`COMPUTERNAME`) and never touch the real machine. Don't use `-StopApps` in tests (it would kill real browsers). Mapped drives/printers read the real HKCU, so tests `-Skip` them.
+* **Releasing:** bump `$script:L2OVersion` in Common (the installer writes it to `HKLM:\SOFTWARE\Link2OneDrive\Version`, which detection reads), the default `-MinimumVersion` in `Detect-Link2OneDrive.ps1`, the README version + Intune registry rule + changelog. Re-run `Install-Link2OneDrive.ps1` on machines (or let Intune detection trigger it) to redeploy.
+* Adding a backed-up item: add a block to **both** `Invoke-L2OBackup` and `Invoke-L2ORestore`, add the name to the `-Skip` `ValidateSet` in **both** scripts, document it in README, add test seeds/assertions.
+* Never use `ForEach-Object Name` (property shorthand) — under `-WhatIf` it returns nothing. Use `ForEach-Object { $_.Name }`.
+* PowerShell variables are case-insensitive: `$R` and `$r` are the same variable (bit the test script once).
+* `-File` mode passes `-Skip A,B` as one string; use `-Command` (as the tests do) or an interactive shell for arrays.
 
 ## Architecture
 
-### Computer Identity Mechanism
+### Identity (`.pc`) mechanism
 
-The central safeguard is a `.pc` file at `C:\ProgramData\Scripts\[COMPUTERNAME].pc`:
+`C:\ProgramData\Link2OneDrive\Identity\<COMPUTERNAME>.pc` (Authenticated Users: Modify) marks the machine that owns the backup. The legacy v2.0 location `C:\ProgramData\Scripts\<COMPUTERNAME>.pc` is still honoured by `Test-L2OIdentity`.
 
-- **Backup guard**: `Create-Backup.ps1` only runs if the `.pc` filename matches `$env:COMPUTERNAME`. This prevents a new machine (which has synced OneDrive but has a different name) from overwriting the existing backup.
-- **Restore guard**: `Restore-Backup.ps1` only runs if the `.pc` filename does **not** match `$env:COMPUTERNAME`. After restoring, it deletes the old `.pc` and creates a new one with the current machine name, enabling future backups from this machine.
+* **Backup**: has `.pc` → back up. No `.pc` and no existing backup → create `.pc` (first machine). No `.pc` but a backup exists → "restore pending", exit 0, no writes. This is what protects the backup from a new PC.
+* **Restore**: runs when there is no `.pc` (or `-Force`). Writes `.pc` **only if** nothing was blocked by running apps and no errors occurred — a partial restore followed by a backup would overwrite the good backup.
+* **Installer must NOT create the `.pc`** — it runs as SYSTEM with no OneDrive context and would make a new PC look like the original, blocking restore.
+* The script folder (`C:\ProgramData\Scripts`) must stay admin-write-only: the task runs it as every user who logs on, so user-writable code there is a cross-user privilege escalation. That is why the identity folder is separate.
 
-### Backup Storage
+### Backup storage
 
-All backups go to `$env:OneDriveCommercial\.DONOTDELETE\` with subfolders per application. This folder is hidden from users via `attrib +h`. The `.DONOTDELETE` name and hidden attribute are the only things preventing users from deleting their backups.
+`$env:OneDriveCommercial\.DONOTDELETE\` (hidden) with `Signatures`, `Sticky Notes`, `Chrome Favorites`, `Edge Favorites` (`Bookmarks` = Default, `Profile N\Bookmarks`), `Firefox Favorites`, `Firefox Store Favorites`, `Quick Access`, `Network\MappedDrives.json`, `Network\Printers.json`, `manifest.json`. Layout of the v2.0 folders is unchanged, so old backups restore fine.
 
-### Data Flow
+### Gotchas encoded in the engine
 
-```
-New machine setup:  Create-ScheduleTask_v2.ps1 → .pc file created → Task Scheduler registered
-Normal operation:   Logon → Task Scheduler → Create-Backup_v2.ps1 → copies to OneDrive/.DONOTDELETE
-Migration:          OneDrive syncs to new machine → Restore-Backup_v2.ps1 → restores files → new .pc created
-```
-
-### Key Environment Variables
-
-| Variable | Used for |
-|---|---|
-| `$env:OneDriveCommercial` | Root of backup destination (OneDrive for Business) |
-| `$env:COMPUTERNAME` | Matched against the `.pc` identity file |
-| `$env:APPDATA` | Roaming app data (Signatures, Firefox) |
-| `$env:LOCALAPPDATA` | Local app data (Chrome, Edge, Sticky Notes, Firefox Store) |
-
-### Firefox Profile Discovery
-
-Both Firefox variants (classic and Store/MSIX) use dynamic profile discovery: `Get-ChildItem` enumerates profiles under the Firefox `Profiles\` directory and iterates each one, since profile folder names are randomly generated.
-
-Edge bookmarks use a similar pattern to handle both the `Default` profile and numbered profiles (`Profile 1`, `Profile 2`, etc.).
+* SQLite: `places.sqlite`/`plum.sqlite` must be copied with their `-wal` and a source file that is missing **deletes** the destination copy (`Sync-L2OFileSet`) — a stale `-wal` beside a fresh DB corrupts it. Restore also removes a leftover `-shm`.
+* Files are read with `FileShare.ReadWrite|Delete` so a running app does not break the copy.
+* `Resolve-L2OApp` blocks restore of an app's data while it runs (Chrome rewrites bookmarks on exit).
+* OneDrive may not have published `$env:OneDriveCommercial` at logon: `Get-L2OOneDriveRoot` waits and falls back to `HKCU:\Software\Microsoft\OneDrive\Accounts\Business1`. Never build the base path from an empty env var (it resolves to `C:\.DONOTDELETE`).
+* All mutating helpers honour `$WhatIfPreference` via an explicit early return that logs `WOULD ...`.
