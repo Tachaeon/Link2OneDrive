@@ -25,6 +25,7 @@ Link2OneDrive is a PowerShell utility (5.1 **and** 7 compatible) that backs up u
 * **Releasing:** bump `$script:L2OVersion` in Common (the installer writes it to `HKLM:\SOFTWARE\Link2OneDrive\Version`, which detection reads), the default `-MinimumVersion` in `Detect-Link2OneDrive.ps1`, the README version + Intune registry rule + changelog. Re-run `Install-Link2OneDrive.ps1` on machines (or let Intune detection trigger it) to redeploy.
 * Adding a backed-up item: add a block to **both** `Invoke-L2OBackup` and `Invoke-L2ORestore`, add the name to the `-Skip` `ValidateSet` in **both** scripts, document it in README, add test seeds/assertions.
 * Never use `ForEach-Object Name` (property shorthand) — under `-WhatIf` it returns nothing. Use `ForEach-Object { $_.Name }`.
+* **Intune runs install commands in 32-bit PowerShell** (the IME is x86): `HKLM:\SOFTWARE\...` is redirected to `WOW6432Node` there. Always use `Open-L2OHklm64` (Registry64 view) for the detection marker in install, uninstall and detect — never `HKLM:\` paths.
 * PowerShell variables are case-insensitive: `$R` and `$r` are the same variable (bit the test script once).
 * `-File` mode passes `-Skip A,B` as one string; use `-Command` (as the tests do) or an interactive shell for arrays.
 
@@ -34,7 +35,7 @@ Link2OneDrive is a PowerShell utility (5.1 **and** 7 compatible) that backs up u
 
 `C:\ProgramData\Link2OneDrive\Identity\<COMPUTERNAME>.pc` (Authenticated Users: Modify) marks the machine that owns the backup. The legacy v2.0 location `C:\ProgramData\Scripts\<COMPUTERNAME>.pc` is still honoured by `Test-L2OIdentity`.
 
-* **Backup**: has `.pc` → back up. No `.pc` and no existing backup → create `.pc` (first machine). No `.pc` but a backup exists → "restore pending", exit 0, no writes. This is what protects the backup from a new PC.
+* **Backup**: has `.pc` → back up. No `.pc` and no existing backup → create `.pc` (first machine) **only if the OneDrive folder's CreationTime is ≥ `-NewOneDriveGraceMinutes` (30) old**; otherwise log and exit 0 (a backup from the previous PC may still be syncing, and claiming ownership would overwrite it). Tests pass `-NewOneDriveGraceMinutes 0` except the dedicated grace-period scenario. No `.pc` but a backup exists → "restore pending", exit 0, no writes. This is what protects the backup from a new PC.
 * **Restore**: runs when there is no `.pc` (or `-Force`). Writes `.pc` **only if** nothing was blocked by running apps and no errors occurred — a partial restore followed by a backup would overwrite the good backup.
 * **Installer must NOT create the `.pc`** — it runs as SYSTEM with no OneDrive context and would make a new PC look like the original, blocking restore.
 * The script folder (`C:\ProgramData\Scripts`) must stay admin-write-only: the task runs it as every user who logs on, so user-writable code there is a cross-user privilege escalation. That is why the identity folder is separate.

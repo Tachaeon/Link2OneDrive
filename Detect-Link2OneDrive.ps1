@@ -20,8 +20,9 @@
     It does not verify that the scheduled task still exists.
 
     Alternatively use Intune's built-in "Registry" detection rule: key path
-    HKLM\SOFTWARE\Link2OneDrive, value name Version, "String comparison", operator
-    "Equals" (or "Greater than or equal to" for a version-style value), value 2.1.0.
+    HKLM\SOFTWARE\Link2OneDrive, value name Version, detection method "Version comparison",
+    operator "Greater than or equal to", value 2.1.0, and set "Associated with a 32-bit app
+    on 64-bit clients" to NO (the key lives in the 64-bit hive).
 
 .PARAMETER MinimumVersion
     Lowest acceptable installed version, e.g. 2.1.0.
@@ -33,10 +34,15 @@
 [CmdletBinding()]
 param([version]$MinimumVersion = '2.1.0')
 
-$key = 'HKLM:\SOFTWARE\Link2OneDrive'   # keep in sync with $script:L2ORegKey in Link2OneDrive.Common.ps1
+$subKey = 'SOFTWARE\Link2OneDrive'   # keep in sync with $script:L2ORegSubKey in Link2OneDrive.Common.ps1
 
+# Always read the 64-bit view, so the result is the same whether Intune runs this script
+# as 32-bit or 64-bit (a plain HKLM:\SOFTWARE read is redirected to WOW6432Node in 32-bit).
 try {
-    $installed = [version](Get-ItemProperty -Path $key -Name 'Version' -ErrorAction Stop).Version
+    $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    $key  = $hklm.OpenSubKey($subKey)
+    if (-not $key) { exit 1 }
+    $installed = [version]$key.GetValue('Version')
 }
 catch { exit 1 }
 

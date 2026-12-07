@@ -22,7 +22,9 @@
     Identity guard (.pc file):
       * This computer already has an identity file  -> back up.
       * No identity file AND no backup exists in OneDrive yet (first machine ever) ->
-        create the identity file, then back up.
+        create the identity file, then back up - but only once the OneDrive folder is at
+        least -NewOneDriveGraceMinutes old, so a not-yet-synced older backup is not
+        mistaken for "no backup".
       * No identity file AND a backup already exists (a new/replacement PC) -> do NOT
         back up, so the existing backup is not overwritten. Run Restore-Backup_v2.ps1.
 
@@ -36,6 +38,12 @@
 .PARAMETER OneDriveWaitSeconds
     How long to wait for OneDrive for Business to appear (default 300; at logon OneDrive
     can start after the task does). Use 0 for an immediate check.
+
+.PARAMETER NewOneDriveGraceMinutes
+    Only matters when this PC has no identity and no backup is visible. If the OneDrive
+    folder was created fewer than this many minutes ago (default 30) the script does NOT
+    take ownership yet, because a backup from the user's previous PC may still be syncing
+    down; it logs a warning, exits 0 and tries again at the next logon. Use 0 to disable.
 
 .PARAMETER WhatIf
     Dry run - logs what WOULD be copied and changes nothing.
@@ -59,7 +67,8 @@
 param(
     [ValidateSet('Signatures', 'StickyNotes', 'Chrome', 'Firefox', 'FirefoxStore', 'Edge', 'QuickAccess', 'MappedDrives', 'Printers')]
     [string[]]$Skip = @(),
-    [int]$OneDriveWaitSeconds = 300
+    [int]$OneDriveWaitSeconds = 300,
+    [int]$NewOneDriveGraceMinutes = 30
 )
 
 . (Join-Path $PSScriptRoot 'Link2OneDrive.Common.ps1')
@@ -76,6 +85,14 @@ $BaseDirectory = Join-Path $OneDrive '.DONOTDELETE'
 if (-not (Test-L2OIdentity)) {
     if (Test-L2OBackupExists $BaseDirectory) {
         Write-L2OLog 'A backup from another computer exists and this PC has no identity: restore pending. Run Restore-Backup_v2.ps1; no backup made.' 'WARN'
+        exit 0
+    }
+    # No backup visible - but on a brand-new PC OneDrive may simply not have synced it down
+    # yet. Taking ownership now would overwrite the user's real backup with this PC's empty
+    # data, so wait until the OneDrive folder is old enough to be fully synced.
+    $ageMinutes = ((Get-Date) - (Get-Item -LiteralPath $OneDrive).CreationTime).TotalMinutes
+    if ($ageMinutes -lt $NewOneDriveGraceMinutes) {
+        Write-L2OLog ("OneDrive was set up {0:N0} min ago (< {1} min): waiting for it to finish syncing before this PC takes ownership of the backup. No backup made; the next logon tries again." -f $ageMinutes, $NewOneDriveGraceMinutes) 'WARN'
         exit 0
     }
     Write-L2OLog 'No existing backup found - this computer becomes the backup source.'

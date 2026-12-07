@@ -30,7 +30,7 @@ Everything goes to `$env:OneDriveCommercial\.DONOTDELETE` (hidden), with a `mani
 | `Link2OneDrive.Common.ps1` | Shared engine (logging, safe copy, item definitions). Must sit next to the scripts. |
 | `Uninstall-Link2OneDrive.ps1` | Removes task + deployed scripts (never touches the OneDrive backup). |
 | `Detect-Link2OneDrive.ps1` | Intune Win32 detection rule. |
-| `Tests\Invoke-Tests.ps1` | Sandboxed end-to-end tests on 5.1 and 7 (78 assertions). |
+| `Tests\Invoke-Tests.ps1` | Sandboxed end-to-end tests on 5.1 and 7 (86 assertions). |
 | `archive\` | The original v1 scripts, kept for reference only. |
 
 ## How the identity (`.pc`) file works
@@ -38,7 +38,7 @@ Everything goes to `$env:OneDriveCommercial\.DONOTDELETE` (hidden), with a `mani
 `C:\ProgramData\Link2OneDrive\Identity\<COMPUTERNAME>.pc` marks the computer that **owns** the backup.
 
 * **Has `.pc`** → backs up at every logon.
-* **No `.pc`, no backup in OneDrive yet** (first machine ever) → the first backup run creates it, then backs up.
+* **No `.pc`, no backup in OneDrive yet** (first machine ever) → the first backup run creates it, then backs up — but only once the OneDrive folder is at least 30 minutes old (`-NewOneDriveGraceMinutes`, `0` disables). On a brand-new PC the old backup may still be syncing down; taking ownership too early would overwrite it with this PC's empty data. During the grace period the run logs a warning, backs up nothing, and retries at the next logon.
 * **No `.pc`, backup already exists** (new/replacement PC) → backup is **refused** so the existing one is not overwritten ("restore pending" in the log). Run `Restore-Backup_v2.ps1`.
 * After a **clean** restore the `.pc` is written and this PC backs up from then on. It is *not* written after a partial restore (see below).
 
@@ -62,7 +62,7 @@ Package this folder (excluding `Tests\` and `archive\`) with `IntuneWinAppUtil.e
 | Install | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Link2OneDrive.ps1` |
 | Uninstall | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Uninstall-Link2OneDrive.ps1` |
 | Install behaviour | System |
-| Detection | Registry rule: key `HKLM\SOFTWARE\Link2OneDrive`, value `Version`, version comparison ≥ `2.1.0` — or the custom script `Detect-Link2OneDrive.ps1` (same check; bump `-MinimumVersion` when you ship a new version) |
+| Detection | Registry rule: key `HKLM\SOFTWARE\Link2OneDrive`, value `Version`, version comparison ≥ `2.1.0`, **"Associated with a 32-bit app on 64-bit clients" = No** — or the custom script `Detect-Link2OneDrive.ps1` (same check; bump `-MinimumVersion` when you ship a new version) |
 
 The installer writes the marker `HKLM:\SOFTWARE\Link2OneDrive` (`Version`, `InstallPath`, `InstallDate`) as its last step; uninstall deletes it.
 
@@ -97,7 +97,9 @@ Runs entirely inside a temp sandbox (fake `APPDATA`, `LOCALAPPDATA`, OneDrive, P
 * **Fix:** restore no longer overwrites a running browser's data (it would be clobbered on exit); partial restores no longer flip the machine to "backup mode".
 * Locked files are read with shared access.
 * **New:** Chrome named profiles, Quick Access pins, mapped drives, network printers; `-Skip`, `-WhatIf`, `-StopApps`, `-Force`; logging; `manifest.json`; task now has a 1-minute logon delay, 30-minute limit and no overlapping runs.
+* **Fix:** Intune runs install commands in 32-bit PowerShell, which silently redirected the detection key to `WOW6432Node`, so a successful install was reported as "not detected" (0x87D1041C). The marker is now written and read through the 64-bit registry view.
 * Detection is now registry-based (`HKLM:\SOFTWARE\Link2OneDrive\Version`, written by the installer) instead of parsing a deployed file.
+* **Fix:** a new PC whose OneDrive had not yet synced the old backup could take ownership and overwrite it. Ownership is now deferred until the OneDrive folder is 30 minutes old (`-NewOneDriveGraceMinutes`).
 * Install now starts the backup task immediately (`-NoStart` to skip).
 * **Renamed:** `Create-ScheduleTask_v2.ps1` is now `Install-Link2OneDrive.ps1` (re-run it to update existing installs; the task and deployed files are unchanged).
 * **New:** Uninstall + Intune detection scripts, sandboxed test suite. v1 scripts moved to `archive\`.

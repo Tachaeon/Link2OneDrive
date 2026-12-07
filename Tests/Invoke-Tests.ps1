@@ -89,9 +89,16 @@ function Test-Engine {
         New-TestFile "$Loc1\Packages\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe\LocalState\plum.sqlite" 'sticky'
         New-TestFile "$Roam1\Microsoft\Windows\Recent\AutomaticDestinations\f01b4d95cf55d32a.automaticDestinations-ms" 'qa'
 
+        # ---- 0. brand-new OneDrive folder: must not take ownership yet ---------------
+        Write-Host ' fresh OneDrive grace period'
+        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0"
+        Assert-That ($r.Code -eq 0) 'grace period exits 0'
+        Assert-That (-not (Test-Path "$($env:LINK2ONEDRIVE_PROGRAMDATA)\Link2OneDrive\Identity\TESTPC1.pc")) 'no identity created while OneDrive is brand new'
+        Assert-That (-not (Test-Path "$bk\Signatures")) 'nothing backed up during grace period'
+        Assert-That ($r.Output -match 'finish syncing') 'grace period logged'
         # ---- 1. first backup ---------------------------------------------------------
         Write-Host ' first backup'
-        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0"
+        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0 -NewOneDriveGraceMinutes 0"
         Assert-That ($r.Code -eq 0) "exit code 0 (got $($r.Code))"
         Assert-That (Test-Path "$($env:LINK2ONEDRIVE_PROGRAMDATA)\Link2OneDrive\Identity\TESTPC1.pc") 'identity file created (first machine)'
         Assert-That ((Get-Content "$bk\Signatures\Work_files\logo.png" -Raw) -eq 'img') 'signature image subfolder backed up'
@@ -110,14 +117,14 @@ function Test-Engine {
         Write-Host ' stale sidecar handling'
         Remove-Item "$Roam1\Mozilla\Firefox\Profiles\abc.default-release\places.sqlite-wal"
         New-TestFile "$Roam1\Mozilla\Firefox\Profiles\abc.default-release\places.sqlite" 'places-v2'
-        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0"
+        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0 -NewOneDriveGraceMinutes 0"
         Assert-That ((Get-Content "$bk\Firefox Favorites\places.sqlite" -Raw) -eq 'places-v2') 'Firefox db updated in backup'
         Assert-That (-not (Test-Path "$bk\Firefox Favorites\places.sqlite-wal")) 'stale -wal removed from backup'
 
         # ---- 3. -WhatIf changes nothing ----------------------------------------------
         Write-Host ' WhatIf'
         New-TestFile "$Roam1\Microsoft\Signatures\New.htm" 'new'
-        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0 -WhatIf"
+        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0 -NewOneDriveGraceMinutes 0 -WhatIf"
         Assert-That ($r.Code -eq 0) 'WhatIf exit code 0'
         Assert-That (-not (Test-Path "$bk\Signatures\New.htm")) 'WhatIf did not copy'
         Assert-That ($r.Output -match 'WOULD copy') 'WhatIf logged WOULD copy'
@@ -134,7 +141,7 @@ function Test-Engine {
         New-TestFile "$Roam2\Mozilla\Firefox\Profiles\zzz.default-release\places.sqlite-shm" 'stale-shm'
         New-TestFile "$Loc2\Packages\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe\LocalState\plum.sqlite" 'pc2-empty'
         New-TestFile "$Roam2\Microsoft\Windows\Recent\AutomaticDestinations\placeholder" 'x'
-        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0"
+        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0 -NewOneDriveGraceMinutes 0"
         Assert-That ($r.Code -eq 0) 'PC2 backup attempt exits 0'
         Assert-That (-not (Test-Path "$($env:LINK2ONEDRIVE_PROGRAMDATA)\Link2OneDrive\Identity\TESTPC2.pc")) 'PC2 got NO identity (restore pending)'
         Assert-That (-not (Test-Path "$bk\Signatures\Different.htm")) 'PC2 did not overwrite the backup'
@@ -164,13 +171,13 @@ function Test-Engine {
         $r = Invoke-Script $Exe 'Restore-Backup_v2.ps1' $skip
         Assert-That ($r.Output -match 'nothing to restore') 'second restore is a no-op (identity guard)'
         New-TestFile "$Roam2\Microsoft\Signatures\Different.htm" 'pc2'
-        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0"
+        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0 -NewOneDriveGraceMinutes 0"
         Assert-That (Test-Path "$bk\Signatures\Different.htm") 'PC2 now backs up after restore'
 
         # ---- 7. OneDrive missing ------------------------------------------------------
         Write-Host ' OneDrive missing'
         $env:OneDriveCommercial = "$sb\NoSuchOneDrive"
-        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0"
+        $r = Invoke-Script $Exe 'Create-Backup_v2.ps1' "$skip -OneDriveWaitSeconds 0 -NewOneDriveGraceMinutes 0"
         Assert-That ($r.Code -eq 2) "exit 2 when OneDrive unavailable (got $($r.Code))"
         Assert-That (-not (Test-Path 'C:\.DONOTDELETE')) 'nothing written to C:\.DONOTDELETE'
     }

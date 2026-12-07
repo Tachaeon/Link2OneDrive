@@ -35,8 +35,15 @@
 
 $script:L2OVersion  = '2.1.0'
 $script:L2OTaskName = 'Signature, Favorites, & Sticky Notes Backup'
-# Install marker read by Detect-Link2OneDrive.ps1 (keep the path in sync with that script).
-$script:L2ORegKey   = 'HKLM:\SOFTWARE\Link2OneDrive'
+# Install marker read by Detect-Link2OneDrive.ps1 (keep the sub-key in sync with that script).
+# Always accessed through the 64-bit registry view: Intune runs install commands in 32-bit
+# PowerShell, where HKLM:\SOFTWARE\... is silently redirected to WOW6432Node and the
+# detection rule would never see the key.
+$script:L2ORegSubKey = 'SOFTWARE\Link2OneDrive'
+
+function Open-L2OHklm64 {
+    [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+}
 $script:L2OErrors   = 0
 $script:L2OBlocked  = 0
 $script:L2OCopied   = 0

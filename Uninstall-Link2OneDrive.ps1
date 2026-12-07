@@ -34,7 +34,12 @@ try {
     foreach ($file in @('Create-Backup_v2.ps1', 'Link2OneDrive.Common.ps1')) {
         Remove-Item -LiteralPath (Join-Path (Get-L2OScriptDir) $file) -Force -ErrorAction SilentlyContinue
     }
-    Remove-Item -Path $script:L2ORegKey -Recurse -Force -ErrorAction SilentlyContinue   # detection marker
+    # Detection marker (64-bit view), plus the WOW6432Node copy a pre-2.1.1 install from 32-bit PowerShell left behind.
+    $hklm = Open-L2OHklm64
+    try {
+        foreach ($sub in @($script:L2ORegSubKey, 'SOFTWARE\WOW6432Node\Link2OneDrive')) { $hklm.DeleteSubKeyTree($sub, $false) }
+    }
+    finally { $hklm.Dispose() }
     if ($RemoveIdentity) {
         Remove-Item -LiteralPath (Join-Path (Get-L2OProgramData) 'Link2OneDrive') -Recurse -Force -ErrorAction SilentlyContinue
     }

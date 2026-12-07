@@ -87,10 +87,16 @@ try {
     Register-ScheduledTask -InputObject $Task -TaskName $script:L2OTaskName -Force | Out-Null
 
     # Install marker for Intune/SCCM detection (written last, so it only exists after a full install).
-    if (-not (Test-Path $script:L2ORegKey)) { New-Item -Path $script:L2ORegKey -Force | Out-Null }
-    Set-ItemProperty -Path $script:L2ORegKey -Name 'Version'     -Value $script:L2OVersion -Type String
-    Set-ItemProperty -Path $script:L2ORegKey -Name 'InstallPath' -Value $Target            -Type String
-    Set-ItemProperty -Path $script:L2ORegKey -Name 'InstallDate' -Value (Get-Date).ToString('o') -Type String
+    # Written via the 64-bit registry view even from 32-bit PowerShell (Intune's default).
+    $hklm = Open-L2OHklm64
+    try {
+        $key = $hklm.CreateSubKey($script:L2ORegSubKey)
+        $key.SetValue('Version',     $script:L2OVersion,         [Microsoft.Win32.RegistryValueKind]::String)
+        $key.SetValue('InstallPath', $Target,                    [Microsoft.Win32.RegistryValueKind]::String)
+        $key.SetValue('InstallDate', (Get-Date).ToString('o'),   [Microsoft.Win32.RegistryValueKind]::String)
+        $key.Dispose()
+    }
+    finally { $hklm.Dispose() }
     Write-Host "Link2OneDrive $script:L2OVersion installed: scripts in $Target, task '$($script:L2OTaskName)' registered."
 
     # Run the backup now instead of waiting for the next logon. The task's principal is the
